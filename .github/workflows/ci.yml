@@ -55,3 +55,62 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/gui_smoke.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  package:
+    needs: test
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/candidate/v1.0.0-rc.1' || github.ref == 'refs/heads/main')
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_HOME: ${{ runner.temp }}/bugclipcheck-package-cargo
+      RUSTFLAGS: --remap-path-prefix=${{ github.workspace }}=/source --remap-path-prefix=${{ runner.temp }}=/runner-temp
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Select build/test helper on disposable runner
+        shell: pwsh
+        run: |
+          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue) -or !(Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --yes --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          $base=Join-Path $env:ChocolateyInstall "lib\ffmpeg"
+          if(Test-Path $base){
+            $ff=Get-ChildItem $base -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+            if($ff -and (Test-Path (Join-Path $ff.DirectoryName "ffprobe.exe"))){$ff.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Append}
+          }
+      - run: rustup toolchain install 1.101.0 --profile minimal
+      - run: cargo +1.101.0 fetch --locked
+      - run: cargo +1.101.0 build --locked --offline --release
+      - name: Package and verify
+        shell: pwsh
+        run: |
+          .\gui\build.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tests/e2e.py --cli target/release/bugclipcheck.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $ff=(Get-Command ffmpeg.exe).Source
+          python tools/package_windows.py --cli target/release/bugclipcheck.exe --gui target/release/BugClipCheck-GUI.exe --ffmpeg $ff --out dist
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tools/verify_portable.py dist/BugClipCheck-1.0.0-rc.1-windows-x64.zip
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tools/cargo_sbom.py --output dist/BugClipCheck-1.0.0-rc.1-cargo.cdx.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: dist/BugClipCheck-1.0.0-rc.1-windows-x64.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bugclipcheck-portable
+          path: |
+            dist/BugClipCheck-1.0.0-rc.1-windows-x64.zip
+            dist/BugClipCheck-1.0.0-rc.1-windows-x64.zip.sha256
+            dist/BugClipCheck-1.0.0-rc.1-cargo.cdx.json
+          if-no-files-found: error
