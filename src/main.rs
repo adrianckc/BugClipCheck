@@ -10,8 +10,15 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+mod safety;
+use serde_json::{json, Value};
+use std::sync::OnceLock;
+static CANCEL: OnceLock<PathBuf> = OnceLock::new();
+fn cancelled() -> bool {
+    CANCEL.get().is_some_and(|p| p.is_file())
+}
 type R<T> = Result<T, String>;
-const HELP: &str = "BugClipCheck 0.1.0 Preview\nbugclipcheck --ffmpeg ABS_EXE --ffprobe ABS_EXE --max-bytes N --at SECONDS --region X,Y,W,H --out NEW_FOLDER -- INPUT [INPUT...]\nLocal MP4 / MOV / MKV / WebM; a single video and at most one audio stream. 1-32 clips. Same selection applies to batch. Coordinates in original pixels (even dimensions/coordinates). Open each case/review.html to inspect before sharing. No upload or automatic readability score.";
+const HELP: &str = "BugClipCheck\nPrepare: bugclipcheck --ffmpeg ABS --ffprobe ABS --max-bytes N --at SEC --region X,Y,W,H --out NEW_FOLDER [--anchor SEC;X,Y,W,H] [--audio keep|mute] [--metadata preserve|strip] [--encode-mode fast|two-pass] [--cancel-file LOCAL] -- INPUT...\nDoctor: bugclipcheck doctor --ffmpeg ABS --ffprobe ABS\nFrame: bugclipcheck frame --ffmpeg ABS --ffprobe ABS --input FILE --at SEC --image NEW.PNG\nApprove: bugclipcheck approve --case CASE_FOLDER --share-out NEW_FOLDER --confirm-reviewed yes\nTechnical pass is not a readable/privacy approval.";
 fn ioerr(e: io::Error) -> String {
     e.to_string()
 }
@@ -55,14 +62,19 @@ fn local(p: &Path) -> bool {
 // Paths are acquired only once; do not search PATH for media executables.
 fn exe(s: &OsStr, expected: &str) -> R<PathBuf> {
     let p = PathBuf::from(s);
-    if !p.is_absolute() || !local(&p) || !p.is_file() {
+    if !p.is_absolute() || !local(&p) {
         fail!("supply a trusted absolute local {} executable", expected)
     }
     #[cfg(windows)]
     if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")) {
         fail!("expected .exe")
     }
-    Ok(p)
+    safety::local_existing(&p, false)
+}
+#[derive(Clone, Copy)]
+struct Anchor {
+    at: f64,
+    reg: Rect,
 }
 struct Opt {
     ff: PathBuf,
@@ -72,6 +84,10 @@ struct Opt {
     at: f64,
     reg: Rect,
     inputs: Vec<PathBuf>,
+    anchors: Vec<Anchor>,
+    mute: bool,
+    strip: bool,
+    two_pass: bool,
 }
 fn opts(v: Vec<OsString>) -> R<Opt> {
     let (f, ins) = v.split_at(
@@ -79,12 +95,26 @@ fn opts(v: Vec<OsString>) -> R<Opt> {
             .position(|n| n == "--")
             .ok_or("separate options from input files with --")?,
     );
-    if f.len() % 2 != 0 || !(2..=33).contains(&ins.len()) {
+    if !f.len().is_multiple_of(2) || !(2..=33).contains(&ins.len()) {
         fail!("supply 1 to 32 inputs and every required option")
     }
     let mut m = std::collections::HashMap::new();
+    let mut anchors = Vec::new();
     for p in f.chunks(2) {
         let k = text(&p[0])?;
+        if k == "--anchor" {
+            let (t, r) = text(&p[1])?.split_once(';').ok_or("anchor: SEC;X,Y,W,H")?;
+            let at: f64 = t.parse().map_err(|_| "invalid anchor timestamp")?;
+            if !at.is_finite() || !(0.0..=600.0).contains(&at) || anchors.len() >= 7 {
+                fail!("invalid anchor/count (8 maximum including primary)")
+            };
+            anchors.push(Anchor {
+                at,
+                reg: Rect::parse(r)?,
+            });
+            continue;
+        }
+
         if ![
             "--ffmpeg",
             "--ffprobe",
@@ -92,6 +122,12 @@ fn opts(v: Vec<OsString>) -> R<Opt> {
             "--max-bytes",
             "--at",
             "--region",
+            "--audio",
+            "--metadata",
+            "--encode-mode",
+            "--cancel-file",
+            "--ffmpeg-sha256",
+            "--ffprobe-sha256",
         ]
         .contains(&k)
             || m.insert(k, &p[1]).is_some()
@@ -116,14 +152,42 @@ fn opts(v: Vec<OsString>) -> R<Opt> {
     if !local(&out) || out.file_name().is_none() {
         fail!("use a new local output directory")
     }
+    let mode = |k: &str, default: &str, other: &str| -> R<bool> {
+        match m.get(k) {
+            None => Ok(false),
+            Some(v) if text(v)? == default => Ok(false),
+            Some(v) if text(v)? == other => Ok(true),
+            _ => Err(format!("invalid {k}")),
+        }
+    };
+    if let Some(path) = m.get("--cancel-file") {
+        let p = safety::vacant(Path::new(path))?;
+        let _ = CANCEL.set(p);
+    }
+    let primary = Rect::parse(text(val("--region")?)?)?;
+    anchors.insert(0, Anchor { at, reg: primary });
+    for (k, h) in [
+        ("--ffmpeg", "--ffmpeg-sha256"),
+        ("--ffprobe", "--ffprobe-sha256"),
+    ] {
+        if let Some(want) = m.get(h) {
+            if safety::sha(&exe(val(k)?, k)?)? != text(want)? {
+                fail!("trusted helper hash no longer matches")
+            }
+        }
+    }
     Ok(Opt {
         ff: exe(val("--ffmpeg")?, "ffmpeg")?,
         probe: exe(val("--ffprobe")?, "ffprobe")?,
         out,
         budget,
         at,
-        reg: Rect::parse(text(val("--region")?)?)?,
+        reg: primary,
         inputs: ins[1..].iter().map(PathBuf::from).collect(),
+        anchors,
+        mute: mode("--audio", "keep", "mute")?,
+        strip: mode("--metadata", "preserve", "strip")?,
+        two_pass: mode("--encode-mode", "fast", "two-pass")?,
     })
 }
 fn drain<T: Read>(mut t: T, max: usize) -> Vec<u8> {
@@ -141,29 +205,52 @@ fn drain<T: Read>(mut t: T, max: usize) -> Vec<u8> {
     out
 }
 fn run(p: &Path, args: Vec<OsString>) -> R<String> {
+    run_full(p, args, 16384).map(|x| x.0)
+}
+fn run_full(p: &Path, args: Vec<OsString>, cap: usize) -> R<(String, String)> {
+    if cancelled() {
+        fail!("cancelled")
+    }
     let mut c = Command::new(p);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x08000000);
+    }
+    c.current_dir(p.parent().ok_or("helper path")?);
+
     c.args(args)
         .env_remove("FFREPORT")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut ch = c.spawn().map_err(ioerr)?;
+    let job = match safety::Job::attach(&ch) {
+        Ok(j) => j,
+        Err(e) => {
+            let _ = ch.kill();
+            let _ = ch.wait();
+            return Err(e);
+        }
+    };
+
     let o = ch.stdout.take().unwrap();
     let e = ch.stderr.take().unwrap();
-    let t = thread::spawn(move || drain(o, 16384));
+    let t = thread::spawn(move || drain(o, cap + 1));
     let et = thread::spawn(move || drain(e, 4096));
     let now = Instant::now();
     let status = loop {
         if let Some(s) = ch.try_wait().map_err(ioerr)? {
             break s;
         }
-        if now.elapsed() > Duration::from_secs(90) {
+        if cancelled() || now.elapsed() > Duration::from_secs(120) {
             let _ = ch.kill();
             let _ = ch.wait();
-            fail!("media subprocess exceeded 90 seconds")
+            fail!("cancelled or media subprocess exceeded 120 seconds")
         }
         thread::sleep(Duration::from_millis(35))
     };
+    drop(job);
     let stdout = t.join().map_err(|_| "stdout read failed")?;
     let stderr = et.join().map_err(|_| "stderr read failed")?;
     if !status.success() {
@@ -176,7 +263,13 @@ fn run(p: &Path, args: Vec<OsString>) -> R<String> {
                 .join(" | ")
         )
     }
-    Ok(String::from_utf8_lossy(&stdout).into_owned())
+    if stdout.len() > cap {
+        fail!("media helper output exceeded bound")
+    }
+    Ok((
+        String::from_utf8_lossy(&stdout).into_owned(),
+        String::from_utf8_lossy(&stderr).into_owned(),
+    ))
 }
 fn args(s: &[&str]) -> Vec<OsString> {
     s.iter().map(OsString::from).collect()
@@ -196,6 +289,8 @@ fn inp() -> Vec<OsString> {
         "error",
         "-xerror",
         "-n",
+        "-max_alloc",
+        "268435456",
         "-protocol_whitelist",
         "file",
         "-format_whitelist",
@@ -242,6 +337,13 @@ fn parse_probe(s: &str) -> R<Meta> {
                     {
                         fail!("requires even video dimensions up to 4096x2160")
                     }
+                    if matches!(
+                        m.get("color_transfer").copied(),
+                        Some("smpte2084" | "arib-std-b67")
+                    ) || matches!(m.get("color_primaries").copied(), Some("bt2020"))
+                    {
+                        fail!("HDR/wide-gamut not supported; use SDR source")
+                    }
                     let sar = m.get("sample_aspect_ratio").copied().unwrap_or("N/A");
                     if !["N/A", "1:1"].contains(&sar) {
                         fail!("non-square pixels not supported")
@@ -284,28 +386,74 @@ fn parse_probe(s: &str) -> R<Meta> {
     })
 }
 fn probe(o: &Opt, p: &Path) -> R<Meta> {
-    let mut v=args(&["-v","error","-protocol_whitelist","file","-format_whitelist","mov,matroska,webm","-show_entries","stream=codec_type,codec_name,width,height,pix_fmt,sample_aspect_ratio:stream_disposition=attached_pic:stream_side_data=rotation:format=duration,format_name","-of","default","-i"]);
+    let mut v=args(&["-v","error","-threads","2","-max_alloc","268435456","-protocol_whitelist","file","-format_whitelist","mov,matroska,webm","-show_entries","stream=codec_type,codec_name,width,height,pix_fmt,sample_aspect_ratio,color_transfer,color_primaries:stream_disposition=attached_pic:stream_side_data=rotation:format=duration,format_name","-of","default","-i"]);
     v.push(patharg(p));
     parse_probe(&run(&o.probe, v)?)
 }
 fn h264(m: &Meta) -> bool {
-    m.v == "h264" && m.pix == "yuv420p" && m.a.as_deref().map_or(true, |v| v == "aac")
+    m.v == "h264" && m.pix == "yuv420p" && m.a.as_deref().is_none_or(|v| v == "aac")
 }
-fn preview(o: &Opt, from: &Path, to: &Path) -> R<()> {
+fn timeline(o: &Opt, p: &Path) -> R<Vec<f64>> {
+    let mut a = args(&[
+        "-v",
+        "error",
+        "-protocol_whitelist",
+        "file",
+        "-format_whitelist",
+        "mov,matroska,webm",
+        "-threads",
+        "2",
+        "-max_alloc",
+        "268435456",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "frame=best_effort_timestamp_time",
+        "-of",
+        "csv=p=0",
+        "-i",
+    ]);
+    a.push(patharg(p));
+    let raw = run_full(&o.probe, a, 4_000_000)?.0;
+    let mut ts = Vec::new();
+    for line in raw.lines().filter(|x| !x.trim().is_empty()) {
+        let value = line.split(',').next().unwrap_or("").trim();
+        let t: f64 = value
+            .parse()
+            .map_err(|_| "missing decoded frame timestamp")?;
+        if !t.is_finite() || ts.last().is_some_and(|v| *v >= t) || ts.len() >= 72_000 {
+            fail!("invalid, repeated or excessive frame timestamps")
+        }
+        ts.push(t);
+    }
+    if ts.is_empty() {
+        fail!("empty timestamp timeline")
+    }
+    let base = ts[0];
+    for t in &mut ts {
+        *t -= base;
+    }
+    Ok(ts)
+}
+fn frame_index(ts: &[f64], at: f64) -> R<usize> {
+    ts.iter()
+        .position(|t| *t + 0.000001 >= at)
+        .ok_or_else(|| "no frame at or after selected time".into())
+}
+fn frame_png(o: &Opt, from: &Path, to: &Path, r: Rect, n: usize) -> R<()> {
     let mut a = inp();
     a.push(patharg(from));
-    let r = o.reg;
-    let crop = format!("crop={}:{}:{}:{}", r.w, r.h, r.x, r.y);
+    let vf = format!("select=eq(n\\,{n}),crop={}:{}:{}:{}", r.w, r.h, r.x, r.y);
     a.extend(args(&[
-        "-ss",
-        &format!("{:.6}", o.at),
         "-map",
         "0:v:0",
         "-an",
         "-frames:v",
         "1",
         "-vf",
-        &crop,
+        &vf,
+        "-fps_mode",
+        "passthrough",
         "-c:v",
         "png",
         "-threads",
@@ -359,7 +507,7 @@ fn bit_rate(b: u64, seconds: f64, frac: f64, has_audio: bool) -> Option<u64> {
     (v >= 12_000).then(|| v.min(80_000_000))
 }
 fn encode(o: &Opt, from: &Path, to: &Path, m: &Meta, frac: f64) -> R<()> {
-    let rate = bit_rate(o.budget, m.secs, frac, m.a.is_some())
+    let rate = bit_rate(o.budget, m.secs, frac, m.a.is_some() && !o.mute)
         .ok_or("budget too small at original dimensions/duration")?;
     let mut a = inp();
     a.push(patharg(from));
@@ -369,6 +517,8 @@ fn encode(o: &Opt, from: &Path, to: &Path, m: &Meta, frac: f64) -> R<()> {
         "-map",
         "0:a:0?",
         "-map_metadata",
+        "-1",
+        "-map_metadata:s",
         "-1",
         "-map_chapters",
         "-1",
@@ -380,6 +530,8 @@ fn encode(o: &Opt, from: &Path, to: &Path, m: &Meta, frac: f64) -> R<()> {
         "2",
         "-pix_fmt",
         "yuv420p",
+        "-fps_mode",
+        "passthrough",
         "-b:v",
         &rate.to_string(),
         "-maxrate",
@@ -397,8 +549,29 @@ fn encode(o: &Opt, from: &Path, to: &Path, m: &Meta, frac: f64) -> R<()> {
         "-f",
         "mp4",
     ]));
+    if o.mute {
+        a.extend(args(&["-an"]));
+    }
+    if o.two_pass {
+        let log = to.with_file_name("encode-stats");
+        let mut first = a.clone();
+        first.extend(args(&["-pass", "1", "-passlogfile"]));
+        first.push(patharg(&log));
+        first.extend(args(&["-an", "-f", "null", "-"]));
+        run(&o.ff, first)?;
+        a.extend(args(&["-pass", "2", "-passlogfile"]));
+        a.push(patharg(&log));
+    }
     a.push(patharg(to));
-    run(&o.ff, a).map(|_| ())
+    let result = run(&o.ff, a).map(|_| ());
+    for n in [
+        "encode-stats-0.log",
+        "encode-stats-0.log.mbtree",
+        "encode-stats-0.log.temp",
+    ] {
+        let _ = fs::remove_file(to.with_file_name(n));
+    }
+    result
 }
 fn magic_mp4(p: &Path) -> bool {
     let mut b = [0; 12];
@@ -418,30 +591,29 @@ struct Stage {
 impl Drop for Stage {
     fn drop(&mut self) {
         if !self.published {
-            for n in [
-                "clip.mp4",
-                "before.png",
-                "after.png",
-                "report.json",
-                "review.html",
-            ] {
-                let _ = fs::remove_file(self.p.join(n));
+            if let Ok(entries) = fs::read_dir(&self.p) {
+                for entry in entries.flatten() {
+                    if entry.file_type().is_ok_and(|x| x.is_file()) {
+                        let _ = fs::remove_file(entry.path());
+                    }
+                }
             }
             let _ = fs::remove_dir(&self.p);
         }
     }
 }
 fn item(o: &Opt, index: usize, p: &Path) -> R<()> {
-    if !local(p) || !p.is_file() {
-        fail!("not a regular local file")
-    }
-    let src = fs::canonicalize(p).map_err(ioerr)?;
+    let src = safety::local_existing(p, false)?;
     let orig = fs::metadata(&src).map_err(ioerr)?;
     if orig.len() == 0 || orig.len() > 4_000_000_000 {
         fail!("input length out of range")
     }
+    let source_hash = safety::sha(&src)?;
     let m = probe(o, &src)?;
-    if !o.reg.fits(m.w, m.h) || o.at >= m.secs {
+    if o.anchors
+        .iter()
+        .any(|a| !a.reg.fits(m.w, m.h) || a.at >= m.secs)
+    {
         fail!("time or region outside video")
     }
     let stage = o.out.join(format!(".working-{index:03}"));
@@ -451,8 +623,9 @@ fn item(o: &Opt, index: usize, p: &Path) -> R<()> {
         published: false,
     };
     let target = stage.join("clip.mp4");
-    let eligible = orig.len() <= o.budget && h264(&m);
-    let same = eligible && magic_mp4(&src);
+    let eligible =
+        orig.len() <= o.budget && m.v == "h264" && m.pix == "yuv420p" && (o.mute || h264(&m));
+    let same = eligible && magic_mp4(&src) && !o.mute && !o.strip;
     let mut mode = "encode";
     let mut attempts = 0;
     if same {
@@ -468,6 +641,8 @@ fn item(o: &Opt, index: usize, p: &Path) -> R<()> {
             "0:a:0?",
             "-map_metadata",
             "-1",
+            "-map_metadata:s",
+            "-1",
             "-map_chapters",
             "-1",
             "-c",
@@ -477,6 +652,9 @@ fn item(o: &Opt, index: usize, p: &Path) -> R<()> {
             "-f",
             "mp4",
         ]));
+        if o.mute {
+            a.extend(args(&["-an"]));
+        }
         a.push(patharg(&target));
         run(&o.ff, a)?;
         if fs::metadata(&target).map_err(ioerr)?.len() <= o.budget {
@@ -509,7 +687,7 @@ fn item(o: &Opt, index: usize, p: &Path) -> R<()> {
         || !v.fmt.split(',').any(|s| s == "mp4")
         || v.w != m.w
         || v.h != m.h
-        || v.a.is_some() != m.a.is_some()
+        || v.a.is_some() != (m.a.is_some() && !o.mute)
         || (m.secs - v.secs).abs() > 0.25
     {
         fail!("output failed stream, format, size or duration checks")
@@ -519,18 +697,55 @@ fn item(o: &Opt, index: usize, p: &Path) -> R<()> {
     if source_frames != output_frames {
         fail!("decoded frame count differs: {source_frames} vs {output_frames}")
     }
-    preview(o, &src, &stage.join("before.png"))?;
-    preview(o, &target, &stage.join("after.png"))?;
+    let src_ts = timeline(o, &src)?;
+    let dst_ts = timeline(o, &target)?;
+    if src_ts.len() as u64 != source_frames
+        || dst_ts.len() as u64 != output_frames
+        || src_ts
+            .iter()
+            .zip(&dst_ts)
+            .any(|(a, b)| (a - b).abs() > 0.005)
+    {
+        fail!("presentation timeline changed by more than 5ms")
+    }
+    let mut evidence = Vec::new();
+    let mut cards = String::new();
+    for (i, a) in o.anchors.iter().enumerate() {
+        let index = frame_index(&src_ts, a.at)?;
+        let before = if i == 0 {
+            "before.png".into()
+        } else {
+            format!("before-{:02}.png", i + 1)
+        };
+        let after = if i == 0 {
+            "after.png".into()
+        } else {
+            format!("after-{:02}.png", i + 1)
+        };
+        frame_png(o, &src, &stage.join(&before), a.reg, index)?;
+        frame_png(o, &target, &stage.join(&after), a.reg, index)?;
+        evidence.push(json!({"requested_seconds":a.at,"frame_index":index,"source_pts_seconds":src_ts[index],"candidate_pts_seconds":dst_ts[index],"region":[a.reg.x,a.reg.y,a.reg.w,a.reg.h],"before":before,"after":after,"review":"human_required"}));
+        cards.push_str(&format!("<h2>Anchor {} · source {:.6}s / candidate {:.6}s · frame {}</h2><section><figure><figcaption>Before · source</figcaption><img src='{}'></figure><figure><figcaption>After · candidate</figcaption><img src='{}'></figure></section>",i+1,src_ts[index],dst_ts[index],index,before,after));
+    }
     let final_meta = fs::metadata(&src).map_err(ioerr)?;
-    if final_meta.len() != orig.len() || orig.modified().ok() != final_meta.modified().ok() {
+    if final_meta.len() != orig.len()
+        || orig.modified().ok() != final_meta.modified().ok()
+        || source_hash != safety::sha(&src)?
+    {
         fail!("source changed during processing")
     }
     let r = o.reg;
-    fs::write(stage.join("report.json"),format!("{{\"schema\":1,\"technical_checks\":\"passed\",\"readability\":\"human_review_required\",\"mode\":\"{mode}\",\"attempts\":{attempts},\"source_bytes\":{},\"output_bytes\":{bytes},\"max_bytes\":{},\"timestamp_seconds\":{},\"region\":[{},{},{},{}],\"duration_seconds\":{},\"width\":{},\"height\":{},\"video_codec\":\"h264\",\"source_decoded_frames\":{source_frames},\"output_decoded_frames\":{output_frames},\"full_output_decode\":true}}\n",orig.len(),o.budget,o.at,r.x,r.y,r.w,r.h,v.secs,v.w,v.h)).map_err(ioerr)?;
+    let report = json!({"schema":2,"technical_checks":"passed","readability":"human_review_required","mode":mode,"attempts":attempts,"source_bytes":orig.len(),"output_bytes":bytes,"max_bytes":o.budget,"timestamp_seconds":o.at,"region":[r.x,r.y,r.w,r.h],"duration_seconds":v.secs,"width":v.w,"height":v.h,"video_codec":"h264","source_decoded_frames":source_frames,"output_decoded_frames":output_frames,"full_output_decode":true,"source_sha256":source_hash,"candidate_sha256":safety::sha(&target)?,"anchors":evidence,"audio":if o.mute{"muted"}else{"original-presence"},"metadata":if mode=="byte-copy"{"preserved"}else{"ordinary-tags-removed; not a sanitizer"},"review_state":"PRIVATE_CANDIDATE"});
+    fs::write(
+        stage.join("report.json"),
+        serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?,
+    )
+    .map_err(ioerr)?;
     fs::write(
         stage.join("review.html"),
         format!(
             include_str!("review.html"),
+            cards = cards,
             index = index,
             mode = mode,
             bytes = bytes,
@@ -547,6 +762,180 @@ fn item(o: &Opt, index: usize, p: &Path) -> R<()> {
     guard.published = true;
     Ok(())
 }
+fn flags(v: &[OsString]) -> R<std::collections::HashMap<String, OsString>> {
+    let mut m = std::collections::HashMap::new();
+    if !v.len().is_multiple_of(2) {
+        fail!("expected option/value pairs")
+    }
+    for p in v.chunks(2) {
+        if m.insert(text(&p[0])?.to_owned(), p[1].clone()).is_some() {
+            fail!("duplicate option")
+        }
+    }
+    Ok(m)
+}
+fn subcmd(v: &[OsString]) -> R<i32> {
+    let m = flags(&v[1..])?;
+    let val = |k: &str| {
+        m.get(k)
+            .map(|v| v.as_os_str())
+            .ok_or_else(|| format!("missing {k}"))
+    };
+    let name = text(&v[0])?;
+    if name == "approve" {
+        if m.len() != 3 || text(val("--confirm-reviewed")?)? != "yes" {
+            fail!("explicit human review required")
+        }
+        let case = safety::local_existing(Path::new(val("--case")?), true)?;
+        let src = safety::local_existing(&case.join("clip.mp4"), false)?;
+        let report_path = safety::local_existing(&case.join("report.json"), false)?;
+        if fs::metadata(&report_path).map_err(ioerr)?.len() > 65536 {
+            fail!("report too large")
+        }
+        let report: Value = serde_json::from_slice(&fs::read(report_path).map_err(ioerr)?)
+            .map_err(|_| "malformed report")?;
+        let budget = report["max_bytes"].as_u64().ok_or("missing cap")?;
+        let bytes = fs::metadata(&src).map_err(ioerr)?.len();
+        let expected = report["candidate_sha256"].as_str().ok_or("missing hash")?;
+        if report["schema"] != 2
+            || report["technical_checks"] != "passed"
+            || report["review_state"] != "PRIVATE_CANDIDATE"
+            || report["output_bytes"].as_u64() != Some(bytes)
+            || bytes == 0
+            || bytes > budget
+            || safety::sha(&src)? != expected
+        {
+            fail!("candidate no longer matches verified report")
+        }
+        let share = safety::vacant(Path::new(val("--share-out")?))?;
+        fs::create_dir(&share).map_err(ioerr)?;
+        let mut guard = Stage {
+            p: share.clone(),
+            published: false,
+        };
+        let temp = share.join(".candidate.tmp");
+        fs::copy(&src, &temp).map_err(ioerr)?;
+        if safety::sha(&temp)? != expected {
+            fail!("candidate copy mismatch")
+        }
+        fs::rename(&temp, share.join("clip.mp4")).map_err(ioerr)?;
+        let receipt = json!({"schema":1,"technical_checks":"passed","human_review":"user_confirmed","output_bytes":bytes,"max_bytes":budget,"anchor_count":report["anchors"].as_array().map_or(0,Vec::len),"privacy":"manual-review-attested-not-certified"});
+        fs::write(
+            share.join("receipt.json"),
+            serde_json::to_vec_pretty(&receipt).map_err(|e| e.to_string())?,
+        )
+        .map_err(ioerr)?;
+        guard.published = true;
+        println!("User-reviewed share copy saved; no upload");
+        return Ok(0);
+    }
+    let ff = exe(val("--ffmpeg")?, "ffmpeg")?;
+    let probe_path = exe(val("--ffprobe")?, "ffprobe")?;
+    if name == "doctor" {
+        if m.len() != 2 {
+            fail!("unexpected option")
+        }
+        let ver = run(&ff, args(&["-version"]))?;
+        let pver = run(&probe_path, args(&["-version"]))?;
+        let caps = run_full(&ff, args(&["-hide_banner", "-encoders"]), 262144)?.0;
+        let good = ver.starts_with("ffmpeg version")
+            && pver.starts_with("ffprobe version")
+            && caps
+                .lines()
+                .any(|x| x.split_whitespace().nth(1) == Some("libx264"))
+            && caps
+                .lines()
+                .any(|x| x.split_whitespace().nth(1) == Some("aac"))
+            && caps
+                .lines()
+                .any(|x| x.split_whitespace().nth(1) == Some("png"));
+        let j = json!({"supported":good,"ffmpeg":ver.lines().next(),"ffprobe":pver.lines().next(),"ffmpeg_sha256":safety::sha(&ff)?,"ffprobe_sha256":safety::sha(&probe_path)?,"trust":"selected binary fingerprint; not a signature or security certification"});
+        println!("{j}");
+        return Ok(if good { 0 } else { 1 });
+    }
+    if name == "frame" {
+        if m.keys().any(|k| {
+            ![
+                "--ffmpeg",
+                "--ffprobe",
+                "--input",
+                "--at",
+                "--image",
+                "--ffmpeg-sha256",
+                "--ffprobe-sha256",
+                "--cancel-file",
+            ]
+            .contains(&k.as_str())
+        }) {
+            fail!("unexpected option")
+        }
+        if let Some(path) = m.get("--cancel-file") {
+            let _ = CANCEL.set(safety::vacant(Path::new(path))?);
+        }
+        for (p, key) in [(&ff, "--ffmpeg-sha256"), (&probe_path, "--ffprobe-sha256")] {
+            if let Some(want) = m.get(key) {
+                if safety::sha(p)? != text(want)? {
+                    fail!("helper fingerprint changed")
+                }
+            }
+        }
+        let input = safety::local_existing(Path::new(val("--input")?), false)?;
+        let out = safety::vacant(Path::new(val("--image")?))?;
+        if !out
+            .extension()
+            .is_some_and(|x| x.eq_ignore_ascii_case("png"))
+        {
+            fail!("image must be PNG")
+        }
+        let at: f64 = text(val("--at")?)?.parse().map_err(|_| "bad timestamp")?;
+        let o = Opt {
+            ff,
+            probe: probe_path,
+            out: out.clone(),
+            budget: 0,
+            reg: Rect {
+                x: 0,
+                y: 0,
+                w: 2,
+                h: 2,
+            },
+            at,
+            inputs: vec![],
+            anchors: vec![],
+            mute: false,
+            strip: false,
+            two_pass: false,
+        };
+        let meta = probe(&o, &input)?;
+        if !at.is_finite() || at < 0.0 || at >= meta.secs {
+            fail!("timestamp outside clip")
+        }
+        let ts = timeline(&o, &input)?;
+        let n = frame_index(&ts, at)?;
+        let frame_result = frame_png(
+            &o,
+            &input,
+            &out,
+            Rect {
+                x: 0,
+                y: 0,
+                w: meta.w,
+                h: meta.h,
+            },
+            n,
+        );
+        if let Err(e) = frame_result {
+            let _ = fs::remove_file(&out);
+            return Err(e);
+        }
+        println!(
+            "{}",
+            json!({"width":meta.w,"height":meta.h,"duration":meta.secs,"timestamp":ts[n],"frame":n})
+        );
+        return Ok(0);
+    }
+    fail!("unknown subcommand")
+}
 fn main_run() -> R<i32> {
     let vs = env::args_os().skip(1).collect::<Vec<_>>();
     if vs.is_empty() || vs.iter().any(|s| s == "--help" || s == "-h") {
@@ -554,24 +943,34 @@ fn main_run() -> R<i32> {
         return Ok(0);
     }
     if vs.len() == 1 && vs[0] == "--version" {
-        println!("BugClipCheck 0.1.0 Preview");
+        println!("BugClipCheck {}", env!("CARGO_PKG_VERSION"));
         return Ok(0);
+    }
+    if matches!(
+        vs.first().and_then(|x| x.to_str()),
+        Some("doctor" | "approve" | "frame")
+    ) {
+        return subcmd(&vs);
     }
     let mut o = opts(vs)?;
     if !o
         .out
         .parent()
-        .map_or(true, |p| p.as_os_str().is_empty() || p.is_dir())
+        .is_none_or(|p| p.as_os_str().is_empty() || p.is_dir())
     {
         fail!("output parent must exist")
     }
+    o.out = safety::vacant(&o.out)?;
     fs::create_dir(&o.out).map_err(|e| format!("output directory must be new: {e}"))?;
-    o.out = fs::canonicalize(&o.out).map_err(ioerr)?;
     let mut bad = 0;
     let mut seen = HashSet::new();
     for (i, p) in o.inputs.iter().enumerate() {
+        if cancelled() {
+            break;
+        }
         let idx = i + 1;
-        let result = if !local(p) {
+        println!("case-{idx:03}: processing");
+        let result = if safety::local_existing(p, false).is_err() {
             Err("remote paths not accepted".into())
         } else if fs::canonicalize(p).ok().is_some_and(|p| !seen.insert(p)) {
             Err("duplicate input".into())
@@ -579,14 +978,22 @@ fn main_run() -> R<i32> {
             item(&o, idx, p)
         };
         match result {
-            Ok(()) => println!("case-{idx:03}: verified file; open review.html before sharing"),
+            Ok(()) => {
+                println!("case-{idx:03}: PRIVATE candidate; open review.html then explicit approve")
+            }
             Err(e) => {
                 eprintln!("case-{idx:03}: FAILED: {e}");
                 bad += 1
             }
         }
     }
-    Ok(if bad == 0 { 0 } else { 1 })
+    Ok(if cancelled() {
+        130
+    } else if bad == 0 {
+        0
+    } else {
+        1
+    })
 }
 fn main() {
     match main_run() {

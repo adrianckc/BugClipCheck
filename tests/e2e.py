@@ -45,8 +45,8 @@ def frame(p,at=None):
 def bytecrop(rgb):
     x,y,w,h=R
     return b"".join(rgb[((y+row)*W+x)*3:((y+row)*W+x+w)*3] for row in range(h))
-def run(out,*inputs,budget=2_000_000,at=1,reg=None):
-    return call([CLI,"--ffmpeg",FF,"--ffprobe",FP,"--out",out,"--max-bytes",budget,"--at",at,"--region",reg or ",".join(map(str,R)),"--",*inputs])
+def run(out,*inputs,budget=2_000_000,at=1,reg=None,extra=()):
+    return call([CLI,"--ffmpeg",FF,"--ffprobe",FP,"--out",out,"--max-bytes",budget,"--at",at,"--region",reg or ",".join(map(str,R)),*extra,"--",*inputs])
 class Cases(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -102,6 +102,48 @@ class Cases(unittest.TestCase):
             last=frame(clip,(FRAMES-1)/FPS);prev=frame(clip,(FRAMES-2)/FPS)
             # This bright marker exists on the final decoded frame only.
             self.assertGreater(last[(10*W+10)*3],180);self.assertLess(prev[(10*W+10)*3],60)
+    def test_multiple_anchors_approval_receipt_and_hash(self):
+        out=self.out();r=run(out,self.raw,budget=50000,extra=["--anchor","2.875;4,4,12,12"])
+        self.assertEqual(r.returncode,0,r.stderr);case=out/"case-001";rep=json.loads((case/"report.json").read_text())
+        self.assertEqual([x["frame_index"] for x in rep["anchors"]],[8,23]);self.assertTrue(all(abs(x["source_pts_seconds"]-x["candidate_pts_seconds"])<0.005 for x in rep["anchors"]))
+        self.assertEqual(rep["source_sha256"],dg(self.raw));self.assertEqual(rep["candidate_sha256"],dg(case/"clip.mp4"))
+        self.assertGreater(frame(case/"after-02.png")[0],160);self.assertEqual(rep["readability"],"human_review_required")
+        self.assertIn("Anchor 2", (case/"review.html").read_text(encoding="utf-8"))
+        share=self.home/"approved";forbidden=self.home/"not-approved"
+        self.assertNotEqual(call([CLI,"approve","--case",case,"--share-out",forbidden,"--confirm-reviewed","no"]).returncode,0);self.assertFalse(forbidden.exists())
+        self.assertEqual(call([CLI,"approve","--case",case,"--share-out",share,"--confirm-reviewed","yes"]).returncode,0)
+        self.assertEqual(sorted(x.name for x in share.iterdir()),["clip.mp4","receipt.json"]);self.assertEqual(dg(share/"clip.mp4"),dg(case/"clip.mp4"))
+        receipt=(share/"receipt.json").read_text();self.assertNotIn(str(case),receipt);self.assertNotIn(rep["source_sha256"],receipt);self.assertNotIn(rep["candidate_sha256"],receipt)
+        self.assertEqual(json.loads(receipt)["human_review"],"user_confirmed")
+        with (case/"clip.mp4").open("ab") as f:f.write(b"changed")
+        self.assertNotEqual(call([CLI,"approve","--case",case,"--share-out",forbidden,"--confirm-reviewed","yes"]).returncode,0);self.assertFalse(forbidden.exists())
+    def test_helper_doctor_and_changed_hash_guard(self):
+        d=call([CLI,"doctor","--ffmpeg",FF,"--ffprobe",FP]);self.assertEqual(d.returncode,0,d.stderr)
+        j=json.loads(d.stdout);self.assertTrue(j["supported"]);self.assertEqual(j["ffmpeg_sha256"],dg(FF));self.assertEqual(j["ffprobe_sha256"],dg(FP))
+        out=self.out();self.assertNotEqual(run(out,self.raw,extra=["--ffmpeg-sha256","0"*64]).returncode,0);self.assertFalse(out.exists())
+    def test_native_frame_preview(self):
+        png=self.home/"source-preview.png"
+        d=call([CLI,"frame","--ffmpeg",FF,"--ffprobe",FP,"--input",self.raw,"--at",1.125,"--image",png]);self.assertEqual(d.returncode,0,d.stderr)
+        j=json.loads(d.stdout);self.assertEqual((j["width"],j["height"],j["frame"]),(W,H,9))
+        self.assertEqual(frame(png),frame(self.raw,1.125))
+        before=dg(png);self.assertNotEqual(call([CLI,"frame","--ffmpeg",FF,"--ffprobe",FP,"--input",self.raw,"--at",0,"--image",png]).returncode,0);self.assertEqual(dg(png),before)
+    def test_muting_and_tag_stripping(self):
+        src=self.home/"tagged.mp4";ok([FF,"-v","error","-i",self.audio,"-map","0:v:0","-map","0:a:0","-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac","-metadata","title=FAKE_PRIVATE_SENTINEL","-threads","2",src])
+        out=self.out();r=run(out,src,extra=["--audio","mute","--metadata","strip"]);self.assertEqual(r.returncode,0,r.stderr)
+        c=out/"case-001"/"clip.mp4";self.assertEqual([x["codec_name"] for x in probe(c)["streams"]],["h264"]);self.assertNotIn(b"FAKE_PRIVATE_SENTINEL",c.read_bytes())
+        self.assertNotIn(b"FAKE_PRIVATE_SENTINEL",(out/"case-001"/"report.json").read_bytes())
+    def test_two_pass_byte_cap(self):
+        out=self.out();r=run(out,self.raw,budget=50000,extra=["--encode-mode","two-pass"]);self.assertEqual(r.returncode,0,r.stderr)
+        case=out/"case-001";self.assertLessEqual((case/"clip.mp4").stat().st_size,50000);self.assertEqual(set(p.name for p in case.iterdir()),{"before.png","after.png","clip.mp4","report.json","review.html"})
+    def test_late_cancel_aborts_private_case(self):
+        import time
+        out=self.out();marker=self.home/"cancel.flag";argv=[CLI,"--ffmpeg",FF,"--ffprobe",FP,"--out",out,"--max-bytes","50000","--at","1","--region",",".join(map(str,R)),"--cancel-file",marker,"--",self.raw,self.copy]
+        child=subprocess.Popen([str(x) for x in argv],stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        deadline=time.monotonic()+2
+        while not out.exists() and time.monotonic()<deadline:time.sleep(.002)
+        marker.write_text("cancel");stdout,stderr=child.communicate(timeout=10)
+        self.assertEqual(child.returncode,130,(stdout,stderr));self.assertFalse(any(x.name.startswith(".working") for x in out.iterdir()))
+        self.assertFalse((out/"case-002").exists())
     def test_silent_audio_preserved(self):
         out=self.out();res=run(out,self.audio,budget=200_000);self.assertEqual(res.returncode,0,res.stderr)
         self.assertEqual([s["codec_name"] for s in probe(out/"case-001"/"clip.mp4")["streams"]],["h264","aac"])
