@@ -101,12 +101,29 @@ def timestamps(fp,path):
     ts=[float(x["best_effort_timestamp_time"]) for x in d["frames"]];base=ts[0]
     return [v-base for v in ts]
 def rgb(ff,path,index):
-    return proc([ff,"-nostdin","-v","error","-xerror","-threads","2","-i",path,"-an","-map","0:v:0","-filter_threads","2","-vf",f"select=eq(n\\,{index})","-fps_mode","passthrough","-frames:v","1","-c:v","rawvideo","-threads","1","-pix_fmt","rgb24","-f","rawvideo","-"])
+    return proc([ff,"-nostdin","-v","error","-xerror","-threads","2","-i",path,"-an","-map","0:v:0","-filter_threads","2","-vf",f"select=eq(n\\,{index}),scale=iw:ih:flags=accurate_rnd+bitexact:out_range=full,format=rgb24","-fps_mode","passthrough","-frames:v","1","-c:v","rawvideo","-threads","1","-pix_fmt","rgb24","-f","rawvideo","-"])
 def crop(full,w,r):
     x,y,rw,rh=r
     return b"".join(full[((y+dy)*w+x)*3:((y+dy)*w+x+rw)*3] for dy in range(rh))
 def png_rgb(ff,path):
     return proc([ff,"-nostdin","-v","error","-xerror","-threads","1","-i",path,"-frames:v","1","-c:v","rawvideo","-threads","1","-pix_fmt","rgb24","-f","rawvideo","-"])
+def pixel_oracle(full,expected,actual,fixture,variant,side,index,box):
+    if actual==expected:return
+    delta=[abs(a-b) for a,b in zip(actual,expected)]
+    mismatches=sum(x!=0 for x in delta)
+    first=next((i for i,v in enumerate(delta) if v),None)
+    # Synthetic evidence only. Do not include filesystem paths or image contents.
+    diagnostic={"fixture":fixture,"variant":variant,"anchor_frame":index,"side":side,"roi":box,
+                "full_rgb_sha256":hashlib.sha256(full).hexdigest(),
+                "oracle_crop_sha256":hashlib.sha256(expected).hexdigest(),
+                "actual_crop_sha256":hashlib.sha256(actual).hexdigest(),
+                "expected_bytes":len(expected),"actual_bytes":len(actual),
+                "channel_mismatches":mismatches,"max_abs_channel_diff":max(delta,default=0),
+                "first_mismatch_sample":first,
+                "expected_mean":round(statistics.mean(expected),4) if expected else None,
+                "actual_mean":round(statistics.mean(actual),4) if actual else None}
+    print("PIXEL_DIAGNOSTIC "+json.dumps(diagnostic,separators=(",",":")),flush=True)
+    raise AssertionError("pixel crop oracle "+side+" frame "+str(index))
 def require(ok,what):
     if not ok:raise AssertionError(what)
 def run_case(cli,ff,fp,src,c,source_meta,source_times,src_hash,variant,cap,folder):
@@ -137,7 +154,9 @@ def run_case(cli,ff,fp,src,c,source_meta,source_times,src_hash,variant,cap,folde
     for z,idx,box in zip(a,(primary,n-1),(roi,last_roi)):
         for clip,key in ((src,"before"),(target,"after")):
             whole=rgb(ff,clip,idx);require(len(whole)==c.w*c.h*3,"decoded RGB frame size")
-            oracle=crop(whole,c.w,box);actual_crop=png_rgb(ff,case/z[key]);require(actual_crop==oracle,"pixel crop oracle")
+            oracle=crop(whole,c.w,box);image=case/z[key];actual_crop=png_rgb(ff,image)
+            require(image.read_bytes()[25]==2,"review PNG must be packed RGB")
+            pixel_oracle(whole,oracle,actual_crop,c.name,variant,key,idx,box)
     last=png_rgb(ff,case/a[-1]["after"])
     prev=crop(rgb(ff,target,n-2),c.w,last_roi)
     require(statistics.mean(last)>170 and statistics.mean(prev)<90,"final/penultimate marker")
@@ -158,6 +177,8 @@ def run_case(cli,ff,fp,src,c,source_meta,source_times,src_hash,variant,cap,folde
 def main():
     q=argparse.ArgumentParser();q.add_argument("--cli",required=True);q.add_argument("--ffmpeg",default=shutil.which("ffmpeg"));q.add_argument("--ffprobe",default=shutil.which("ffprobe"));q.add_argument("--temp-parent");q.add_argument("--results");q.add_argument("--only",action="append");q.add_argument("--without-large",action="store_true");a=q.parse_args()
     cli,ff,fp=[str(Path(p).resolve()) for p in (a.cli,a.ffmpeg,a.ffprobe)]
+    # Show actual binaries' version strings; never reveal helper paths.
+    print("MEDIA_HELPERS "+json.dumps({"ffmpeg":proc([ff,"-version"]).decode("utf-8","replace").splitlines()[0],"ffprobe":proc([fp,"-version"]).decode("utf-8","replace").splitlines()[0]}),flush=True)
     rows=[]
     chosen=[c for c in CASES if (not a.only or c.name in a.only) and (not a.without_large or (c.w<3840 and c.secs<=30))]
     for c in chosen:

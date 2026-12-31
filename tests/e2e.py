@@ -40,7 +40,7 @@ def probe(p):
 def frame(p,at=None):
     a=[FF,"-v","error","-threads","2","-i",p]
     if at is not None:a+=["-ss",str(at)]
-    a+=["-frames:v","1","-filter_threads","2","-pix_fmt","rgb24","-f","rawvideo","-threads","1","-"]
+    a+=["-frames:v","1","-filter_threads","2","-vf","scale=iw:ih:flags=accurate_rnd+bitexact:out_range=full,format=rgb24","-pix_fmt","rgb24","-f","rawvideo","-threads","1","-"]
     return ok(a)
 def bytecrop(rgb):
     x,y,w,h=R
@@ -117,6 +117,26 @@ class Cases(unittest.TestCase):
         self.assertEqual(json.loads(receipt)["human_review"],"user_confirmed")
         with (case/"clip.mp4").open("ab") as f:f.write(b"changed")
         self.assertNotEqual(call([CLI,"approve","--case",case,"--share-out",forbidden,"--confirm-reviewed","yes"]).returncode,0);self.assertFalse(forbidden.exists())
+    def test_color_edges_narrow_crop_exact_full_rgb(self):
+        src=self.home/"chroma-edges.mp4"
+        # Distinct saturated color blocks with odd-origin edges and a small boundary
+        # ROI; original pixels generated from a deterministic mathematical pattern.
+        palette=((255,0,12),(0,38,244),(12,240,32),(235,185,4),(119,32,199))
+        raw=bytes(k for y in range(H) for x in range(W)
+                    for k in palette[((x+3)//5+2*((y+1)//7))%len(palette)])
+        ok([FF,"-v","error","-f","rawvideo","-pix_fmt","rgb24","-s",f"{W}x{H}","-r","8","-i","pipe:0",
+            "-filter_threads","2","-an","-c:v","libx264","-pix_fmt","yuv420p","-crf","0","-threads","2",src],raw*8)
+        out=self.out();r=run(out,src,at=.125,reg="18,20,12,12",extra=["--anchor","0.875;22,16,14,12"])
+        self.assertEqual(r.returncode,0,r.stderr);case=out/"case-001"
+        report=json.loads((case/"report.json").read_text())
+        for anchor in report["anchors"]:
+            x,y,w,h=anchor["region"]
+            for clip,key in ((src,"before"),(case/"clip.mp4","after")):
+                whole=frame(clip,at=anchor["source_pts_seconds"])
+                oracle=b"".join(whole[((y+row)*W+x)*3:((y+row)*W+x+w)*3] for row in range(h))
+                png=case/anchor[key];self.assertEqual(png.read_bytes()[25],2)
+                actual=frame(png)
+                self.assertEqual(actual,oracle,(key,anchor["frame_index"],hashlib.sha256(actual).hexdigest(),hashlib.sha256(oracle).hexdigest()))
     def test_missing_helper_and_wrong_role_fail_without_output(self):
         out=self.out()
         missing=self.home/"missing-helper.exe"

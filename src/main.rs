@@ -443,7 +443,14 @@ fn frame_index(ts: &[f64], at: f64) -> R<usize> {
 fn frame_png(o: &Opt, from: &Path, to: &Path, r: Rect, n: usize) -> R<()> {
     let mut a = inp();
     a.push(patharg(from));
-    let vf = format!("select=eq(n\\,{n}),crop={}:{}:{}:{}", r.w, r.h, r.x, r.y);
+    // Define review pixels as the original decoded frame converted to 8-bit packed
+    // RGB at original dimensions, then cropped. Cropping YUV/gray before RGB
+    // conversion changes chroma interpolation at edges and may select different
+    // width-dependent rounding/range paths in different FFmpeg builds.
+    let vf = format!(
+        "select=eq(n\\,{n}),scale=iw:ih:flags=accurate_rnd+bitexact:out_range=full,format=rgb24,crop={}:{}:{}:{}",
+        r.w, r.h, r.x, r.y
+    );
     a.extend(args(&[
         "-map",
         "0:v:0",
@@ -456,6 +463,8 @@ fn frame_png(o: &Opt, from: &Path, to: &Path, r: Rect, n: usize) -> R<()> {
         "passthrough",
         "-c:v",
         "png",
+        "-pix_fmt",
+        "rgb24",
         "-threads",
         "1",
         "-update",

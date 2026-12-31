@@ -49,6 +49,8 @@ jobs:
       - run: cargo +1.101.0 build --locked --offline --release
       - name: Independent media/crop checks
         run: python tests/e2e.py --cli target/release/bugclipcheck${{ runner.os == 'Windows' && '.exe' || '' }}
+      - name: Early exact RGB oracle and helper version diagnostics
+        run: python tests/stable_corpus.py --cli target/release/bugclipcheck${{ runner.os == 'Windows' && '.exe' || '' }} --only lowres_plain --only 720_fine_text
       - name: Stable synthetic 24-source / 72-cap corpus
         run: python tests/stable_corpus.py --cli target/release/bugclipcheck${{ runner.os == 'Windows' && '.exe' || '' }}
       - name: Native Windows Forms build and integration smoke
