@@ -9,7 +9,7 @@ def main():
     out=a.out.absolute();out.mkdir(parents=True,exist_ok=False)
     demo=out/"example.mkv"
     subprocess.run([sys.executable,"-B",str(ROOT/"tools/make_demo.py"),"--ffmpeg",a.ffmpeg,"--out",str(demo)],check=True)
-    items=("README.md","README.zh-HK.md","LICENSE-APACHE","LICENSE-MIT","docs/RESEARCH.md","docs/VALIDATION.md","docs/DEPENDENCIES.json","docs/gui-preflight.png","docs/demo-review.png")
+    items=("README.md","README.zh-HK.md","LICENSE-APACHE","LICENSE-MIT","docs/RESEARCH.md","docs/VALIDATION.md","docs/DEPENDENCIES.json","docs/gui-preflight.png","docs/gui-preflight-dark-zh.png","docs/demo-review.png","docs/STABLE_CORPUS.json")
     files={n:(ROOT/n).read_bytes() for n in items}
     files["example.mkv"]=demo.read_bytes();files["bugclipcheck.exe"]=Path(a.cli).read_bytes();files["BugClipCheck-GUI.exe"]=Path(a.gui).read_bytes()
     files["SHA256SUMS.txt"]="".join(f"{sha(files[n])}  {n}\n" for n in sorted(files)).encode()

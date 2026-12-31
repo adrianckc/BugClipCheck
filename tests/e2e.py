@@ -117,6 +117,13 @@ class Cases(unittest.TestCase):
         self.assertEqual(json.loads(receipt)["human_review"],"user_confirmed")
         with (case/"clip.mp4").open("ab") as f:f.write(b"changed")
         self.assertNotEqual(call([CLI,"approve","--case",case,"--share-out",forbidden,"--confirm-reviewed","yes"]).returncode,0);self.assertFalse(forbidden.exists())
+    def test_missing_helper_and_wrong_role_fail_without_output(self):
+        out=self.out()
+        missing=self.home/"missing-helper.exe"
+        self.assertNotEqual(call([CLI,"doctor","--ffmpeg",missing,"--ffprobe",FP]).returncode,0)
+        self.assertNotEqual(call([CLI,"doctor","--ffmpeg",FP,"--ffprobe",FP]).returncode,0)
+        res=call([CLI,"--ffmpeg",missing,"--ffprobe",FP,"--out",out,"--max-bytes",50000,"--at",1,"--region",",".join(map(str,R)),"--",self.raw])
+        self.assertEqual(res.returncode,2);self.assertFalse(out.exists())
     def test_helper_doctor_and_changed_hash_guard(self):
         d=call([CLI,"doctor","--ffmpeg",FF,"--ffprobe",FP]);self.assertEqual(d.returncode,0,d.stderr)
         j=json.loads(d.stdout);self.assertTrue(j["supported"]);self.assertEqual(j["ffmpeg_sha256"],dg(FF));self.assertEqual(j["ffprobe_sha256"],dg(FP))

@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "bugclipcheck"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "serde_json",
  "sha2",

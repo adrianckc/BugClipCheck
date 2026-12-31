@@ -1,4 +1,4 @@
-# BugClipCheck · 1.0 release candidate
+# BugClipCheck · 1.0.0 Stable
 
 **Can your colleague still read the error code when the video fits the ticket?**
 
@@ -8,11 +8,13 @@ BugClipCheck is a local, Windows-first preflight tool for screen recording evide
 
 ![Native GUI with synthetic error-code detail; helper paths replaced with placeholders for the screenshot](docs/gui-preflight.png)
 
+[Dark mode / 繁體中文 screenshot](docs/gui-preflight-dark-zh.png)
+
 ## Windows quick start
 
 1. Extract the Windows x64 ZIP to a new folder; launch **BugClipCheck-GUI.exe**. Windows .NET Framework 4.5+ is required for the GUI (normally present on current Windows). The separate Rust CLI does not require .NET.
 2. Select your real, trusted and maintained FFmpeg and FFprobe executables, not scripts or shims. Verify helpers (this executes the chosen binaries and records SHA-256, version and required encoder availability). [Upstream download and Windows distributors](https://ffmpeg.org/download.html). No FFmpeg download/bundling by this app.
-3. Choose or drop the included **synthetic** `example.mkv`, set a fresh private output folder and a cap of **50,000 bytes**. Preview at about 1 s, drag the rectangle over **ERROR 42**, add an anchor; optionally preview and mark more (up to 8).
+3. Choose or drop the included **synthetic** `example.mkv`, set a fresh private output folder and a cap of **50,000 bytes**. Preview at about 1 s, drag the rectangle over **ERROR 42**, add an anchor; optionally preview and mark more (up to 8). Keyboard: Tab to the region canvas, use arrow keys to move by two source pixels, Shift+arrows to resize, Home to select the full frame. Toggle Dark or 繁體中文 in the header.
 4. Prepare private copies. Inspect the generated HTML review and play the entire candidate. An exact-size and full-decode pass is not human review. If any detail is unclear, increase the cap or recapture.
 5. Select the candidate and affirm that you reviewed every anchor and the entire clip, including privacy. Export into a new share folder. It contains only `clip.mp4` and a minimal `receipt.json`, not the source images or private report. Share the clip manually after reviewing it. The receipt records the user's attestation, not an independent certification.
 
@@ -47,7 +49,7 @@ Options: `--ffmpeg-sha256` / `--ffprobe-sha256` pin known fingerprints; `--audio
 
 Windows-first, finished local MP4/MOV, MKV and WebM. Exactly one non-rotated, square-pixel SDR video stream, up to one audio stream; even dimensions up to 4096×2160, up to 600 seconds, 4 GB input, 72,000 unique increasing frame timestamps; media subprocess timeout 120 s each. HDR/wide-gamut tags, unsupported streams, malformed media, incorrect geometry, nonmatching timelines or impossible budgets fail explicitly. No trimming, multiple audio-track mixing, screen capture, OCR, general redaction, GPU codec, online upload, installer, or background watch folder.
 
-Explicit absolute helper executables; Windows local fixed/removable drive checks, ordinary names/no reparse points, protocol/demuxer allowlists, Windows Job Object kill-on-close and active process/memory caps; cancellation while preparing or decoding preview. These measures are **not a sandbox**, do not prove FFmpeg integrity beyond the fingerprint, and do not defeat hostile local races, malicious helpers or every codec vulnerability. Use updated vetted builds and a folder only you control. See [FFmpeg security](https://ffmpeg.org/security.html) and [download verification](https://ffmpeg.org/download.html). Report/log contents are not signed forensic evidence; a local person able to edit a report and its candidate can forge them. CLI diagnostics may include paths. Unexpected interruption can leave an unverified `.working-###` folder. No network feature or telemetry. The unsigned Windows build is an RC, not a signed production release.
+Explicit absolute helper executables; Windows local fixed/removable drive checks, ordinary names/no reparse points, protocol/demuxer allowlists, Windows Job Object kill-on-close and active process/memory caps; cancellation while preparing or decoding preview. These measures are **not a sandbox**, do not prove FFmpeg integrity beyond the fingerprint, and do not defeat hostile local races, malicious helpers or every codec vulnerability. Use updated vetted builds and a folder only you control. See [FFmpeg security](https://ffmpeg.org/security.html) and [download verification](https://ffmpeg.org/download.html). Report/log contents are not signed forensic evidence; a local person able to edit a report and its candidate can forge them. CLI diagnostics may include paths. Unexpected interruption can leave an unverified `.working-###` folder. No network feature or telemetry. The Windows build is unsigned. Stable means the documented local workflow and tested fixture scope passed mechanical acceptance, not a signed or comprehensively security-certified production release.
 
 ## Build / test
 
@@ -62,6 +64,6 @@ cargo build --release --locked
 python tests/e2e.py --cli target/release/bugclipcheck
 ```
 
-Before distributing any build, set RUSTFLAGS with --remap-path-prefix for the workspace and CARGO_HOME to avoid embedding local build paths. For Windows use `bugclipcheck.exe`. Then `powershell -File gui/build.ps1` produces `target/release/BugClipCheck-GUI.exe`. See `tools/benchmark.py` for reproducible synthetic measurement. The GUI smoke harness is compiled separately and not distributed.
+Before distributing any build, set RUSTFLAGS with --remap-path-prefix for the workspace and CARGO_HOME to avoid embedding local build paths. For Windows use `bugclipcheck.exe`. Then `powershell -File gui/build.ps1` produces `target/release/BugClipCheck-GUI.exe`. Run `python tests/stable_corpus.py --cli target/release/bugclipcheck.exe` for 24 sources × 3 caps. See `tools/benchmark.py` for reproducible synthetic measurement. The GUI smoke harness is compiled separately and not distributed.
 
 MIT OR Apache-2.0, at your option. FFmpeg, codecs, and .NET Framework are independent external software, not covered by this repository's license. No paid APIs or bundled FFmpeg.
