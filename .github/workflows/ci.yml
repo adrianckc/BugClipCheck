@@ -12,12 +12,15 @@ jobs:
     timeout-minutes: 20
     env:
       CARGO_BUILD_JOBS: "2"
-      CARGO_HOME: ${{ runner.temp }}/bugclipcheck-cargo
-      RUSTFLAGS: --remap-path-prefix=${{ github.workspace }}=/source --remap-path-prefix=${{ runner.temp }}=/runner-temp
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      - name: Set isolated Cargo and remap paths
+        shell: pwsh
+        run: |
+          "CARGO_HOME=$env:RUNNER_TEMP/bugclipcheck-cargo" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "RUSTFLAGS=--remap-path-prefix=$env:GITHUB_WORKSPACE=/source --remap-path-prefix=$env:RUNNER_TEMP=/runner-temp" | Out-File -FilePath $env:GITHUB_ENV -Append
       - name: Linux media tools
         if: runner.os == 'Linux'
         run: |
@@ -68,12 +71,15 @@ jobs:
       artifact-metadata: write
     env:
       CARGO_BUILD_JOBS: "2"
-      CARGO_HOME: ${{ runner.temp }}/bugclipcheck-package-cargo
-      RUSTFLAGS: --remap-path-prefix=${{ github.workspace }}=/source --remap-path-prefix=${{ runner.temp }}=/runner-temp
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Set isolated Cargo and remap paths
+        shell: pwsh
+        run: |
+          "CARGO_HOME=$env:RUNNER_TEMP/bugclipcheck-cargo" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "RUSTFLAGS=--remap-path-prefix=$env:GITHUB_WORKSPACE=/source --remap-path-prefix=$env:RUNNER_TEMP=/runner-temp" | Out-File -FilePath $env:GITHUB_ENV -Append
       - name: Select build/test helper on disposable runner
         shell: pwsh
         run: |
