@@ -906,6 +906,10 @@ fn subcmd(v: &[OsString]) -> R<i32> {
             strip: false,
             two_pass: false,
         };
+        let input_len = fs::metadata(&input).map_err(ioerr)?.len();
+        if input_len == 0 || input_len > 4_000_000_000 {
+            fail!("input length out of range")
+        }
         let meta = probe(&o, &input)?;
         if !at.is_finite() || at < 0.0 || at >= meta.secs {
             fail!("timestamp outside clip")

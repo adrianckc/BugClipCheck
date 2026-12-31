@@ -72,6 +72,17 @@ pub fn sha(p: &Path) -> R<String> {
         .map(|b| format!("{b:02x}"))
         .collect())
 }
+#[cfg(windows)]
+fn ordinary(s: &std::ffi::OsStr) -> bool {
+    let n = s.to_string_lossy();
+    let stem = n.split('.').next().unwrap_or("").to_ascii_uppercase();
+    !n.contains(':')
+        && !n.ends_with('.')
+        && !n.ends_with(' ')
+        && !["CON", "NUL", "AUX", "PRN", "CONIN$", "CONOUT$"].contains(&stem.as_str())
+        && !((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && ["1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³"].contains(&&stem[3..]))
+}
 pub fn local_existing(path: &Path, dir: bool) -> R<PathBuf> {
     if !crate::local(path) {
         return Err("remote or device paths not allowed".into());
@@ -95,13 +106,25 @@ pub fn local_existing(path: &Path, dir: bool) -> R<PathBuf> {
             return Err("normal drive path required".into());
         }
     }
+    #[cfg(windows)]
+    {
+        let mut root = PathBuf::new();
+        for component in original.components().take(2) {
+            root.push(component.as_os_str());
+        }
+        let wide: Vec<u16> = root.as_os_str().encode_wide().chain(Some(0)).collect();
+        let drive = unsafe { win::GetDriveTypeW(wide.as_ptr()) };
+        if ![2, 3].contains(&drive) {
+            return Err("only fixed/removable local drives supported".into());
+        }
+    }
     for component in original.components() {
         match component {
             Component::ParentDir => return Err("parent traversal not allowed".into()),
             Component::Normal(s) => {
                 #[cfg(windows)]
-                if s.to_string_lossy().contains(':') {
-                    return Err("alternate stream rejected".into());
+                if !ordinary(s) {
+                    return Err("alternate stream, device or aliased name rejected".into());
                 }
                 prefix.push(s);
                 let meta = fs::symlink_metadata(&prefix).map_err(ioerr)?;
@@ -116,18 +139,6 @@ pub fn local_existing(path: &Path, dir: bool) -> R<PathBuf> {
             _ => prefix.push(component.as_os_str()),
         }
     }
-    #[cfg(windows)]
-    {
-        let mut root = PathBuf::new();
-        for component in original.components().take(2) {
-            root.push(component.as_os_str());
-        }
-        let wide: Vec<u16> = root.as_os_str().encode_wide().chain(Some(0)).collect();
-        let drive = unsafe { win::GetDriveTypeW(wide.as_ptr()) };
-        if ![2, 3].contains(&drive) {
-            return Err("only fixed/removable local drives supported".into());
-        }
-    }
     let meta = fs::metadata(&original).map_err(ioerr)?;
     if (dir && !meta.is_dir()) || (!dir && !meta.is_file()) {
         return Err("expected regular local object".into());
@@ -137,8 +148,8 @@ pub fn local_existing(path: &Path, dir: bool) -> R<PathBuf> {
 pub fn vacant(p: &Path) -> R<PathBuf> {
     let name = p.file_name().ok_or("output path required")?;
     #[cfg(windows)]
-    if name.to_string_lossy().contains(':') {
-        return Err("alternate stream rejected".into());
+    if !ordinary(name) {
+        return Err("alternate stream, device or aliased name rejected".into());
     }
     let parent = p
         .parent()

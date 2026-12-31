@@ -1,22 +1,32 @@
-# Preview validation · 2026-12-31 (Hong Kong)
+# BugClipCheck 1.0.0-rc.1 · Validation (2026-12-31 HKT)
 
-Local Windows x64, Rust 1.101.0 MSVC, Python 3.14.0, FFmpeg and FFprobe 8.1.2, CPU/libx264. The Rust application has no non-standard crate dependency. This report describes observed Windows results; a two-OS CI workflow is provided. Consult the Actions result for the actual published commit before claiming hosted Windows/Linux parity.
+**Candidate for review, not production certification.** Local Windows x64, CPU path, Rust 1.101.0 MSVC, Python 3.14.0, FFmpeg/FFprobe 8.1.2. Native GUI uses system .NET Framework compiler. This document reports observed Windows runs; the supplied Windows/Linux CI workflow must pass against the final published commit independently. No code signing, live issue tracker, external user/pilot or malware sandbox validation.
 
-**Result:** 4/4 Rust unit tests and 13/13 independent Python end-to-end cases passed; locked offline release build, formatting and Clippy (all targets, warnings denied) passed. A real Chromium headless window loaded the generated local review while offline, both PNGs reported 178×34, and the candidate link was visible. [Screenshot of that run](demo-review.png).
+## Observed
 
-| Case | Independent check |
-|---|---|
-| Exact byte limit | Under-cap compatible MP4 at its exact byte boundary produces an identical SHA-256 and identical crops, zero encode attempts. |
-| Original synthetic FFV1 UI recording → H.264 | File stat ≤ configured bytes; independent FFprobe JSON sees H.264/yuv420p, 24 frames and 3.00 s; hashes of both generated crops match independently decoded full-frame RGB pixels sliced in Python. |
-| Last frame | Known bright marker exists on the final decoded frame only. Last and penultimate luminance checked against separate thresholds on source and candidate. Both report 24 decoded frames. |
-| Sound | A synthetic silent PCM audio track becomes an AAC stream without adding another video. No music or third-party recordings. |
-| Compatible in another wrapper | H.264 in MKV remuxed to MP4 without encode; decoded pixels match at the reference timestamp. |
-| One byte oversize | Existing MP4 just above cap cannot take copy path; resulting encode must actually fit. |
-| Failure isolation | Invalid bytes, valid container with damaged video payload, too-small budget, out-of-frame rectangle, timestamp at duration and nonfinite input are not published. |
-| File safety | Existing directory and sentinel retained, repeated inputs detected, mixed batch processes later valid files, source SHA-256 rechecked on successful cases. |
+- 4 Rust unit tests + 21 real media end-to-end cases. Original deterministic synthetic screen and optional silent PCM track; no real recordings, music or personal data.
+- Original byte-copy exact-boundary SHA-256 and PNG equality, remux pixel parity, strict actual byte limit, H.264/yuv420p/AAC check, last/penultimate-frame marker, independent decoded RGB crop hash reference, corrupted payload rejection, isolated mixed batch and duplicates, bad time/region/budget/input handling, no-overwrite, source integrity.
+- New: multi-anchor actual frame indices 8 and 23 with corresponding source/candidate PTS, approval receipt allowlist (no raw image/path/hash), no export without explicit user-approved flag, tampered candidate rejection, real doctor versions and independent helper SHA comparison, fingerprint mismatch, exact source-frame preview, ordinary tag stripping and mute, capped two-pass with no pass log in completed case, cooperative cancellation and failed-case cleanup, variable-frame-rate timeline alignment, and explicit rejection of remote path spelling.
+- Native Windows Forms integration: actual initialized window, approved test helpers, decoded source preview, simulated real mouse-down/move/up rectangle selection, private candidate, export button disabled before review, test-only attestation, actual verified share copy. [GUI screenshot](gui-preflight.png) substitutes neutral placeholders for the selected local paths while retaining actual native rendered source pixels and status. This is **not** a real external human's readability review and does not assert full keyboard/high-DPI/assistive accessibility testing.
+- Locked offline release build, formatting and warning-denied Clippy exercised locally. New Windows job restrictions operated during the real media runs. No separate adversarial race, memory pressure, network isolation or arbitrary child-spawning sandbox evaluation.
+- Dependency inventory is generated from the pinned Cargo.lock. No vulnerability-free or signature authenticity claim. FFmpeg itself is not included.
 
-**One witnessed sample:** 256×128, 8 fps, 24 frames; 208,529 source bytes → 27,547 output bytes with a **50,000-byte cap**, one encode attempt. At 1 second, a specific original-pixel rectangle shows **ERROR 42** before and after. The candidate retained the final-frame marker in its separate automated test. These are fixture measurements, not a speed/compression/readability claim for real clips.
+## Bounded representative measurement (not a general speed claim)
 
-The RGB crop reference is an independent algorithm and the known final marker is deliberately encoded into our generated source pixels. FFmpeg and FFprobe still share a codec ecosystem: this is **not** an independent decoder certification. No live issue tracker, actual user video, real-world readability study, HDR preservation, hardware encoding, malware sandbox, installer signing or other Windows versions were tested.
+CPU, two encoder/filter threads, source fixtures generated by `tools/benchmark.py` as original pixel terminal-like UI (720p static and 1080p changing status pane); each 12 seconds, 12 fps, 144 frames. Measured end-to-end wall time includes source/candidate SHA, decode, timestamp sequence and both anchor crops. Normal cap two runs, tighter cap one run per fixture. Actual bytes may vary between encoder runs.
 
-See the build commands in [README](../README.md). For the pixel oracle and fixtures, inspect [tests/e2e.py](../tests/e2e.py) in the source repository. No downloaded samples, installed fonts or external Python packages are needed for the media acceptance suite.
+| Fixture | source bytes | byte cap | observed output bytes | observed wall (s) |
+|---|---:|---:|---:|---:|
+| 720p static normal | 10,932,730 | 2,186,546 | 350,819 / 355,718 | 1.622 / 1.657 |
+| 1080p status normal | 26,091,727 | 5,218,345 | 1,062,471 / 1,062,471 | 2.882 / 3.029 |
+| 720p tight | 10,932,730 | 218,654 | 158,674 | 1.661 |
+| 1080p tight | 26,091,727 | 521,834 | 368,321 | 2.809 |
+
+6/6 technical passes, each 144/144 frames, 2 anchors. This small short-fixture benchmark does not establish subjective readability, a competitor performance improvement, production 4K/10-minute performance, CPU/RAM bounds under every workload or a percentile distribution. Because these are synthetic lossless-source screen workloads, compression is favorable; normal cap underutilization does not give grounds to claim optimal quality.
+
+## Remaining before stable
+
+- Hosted clean-run CI Windows/Linux and artifact verification for the exact candidate, maintenance audit of resolved dependencies and current external helper patch status.
+- Wider format/720p–4K/15–180-second corpus, hardware variability and peak resource telemetry; controlled comparison against real alternatives with the same byte cap. Browser playback policies differ.
+- Actual external QA/support users' blinded transcription of tiny error codes, manual review time and accessibility/high-DPI/keyboard tests. No user study has been conducted.
+- Code signing if available, security review of residual local races and helper process trust, long-recording preview latency improvements. A technically passing pair of crops is not an algorithmic readability or privacy guarantee.

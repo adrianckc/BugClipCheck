@@ -31,9 +31,25 @@ jobs:
             choco install ffmpeg --yes --no-progress
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+          $base=Join-Path $env:ChocolateyInstall "lib\ffmpeg"
+          if(Test-Path $base){
+            $ff=Get-ChildItem $base -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+            if($ff -and (Test-Path (Join-Path $ff.DirectoryName "ffprobe.exe"))){$ff.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Append}
+          }
+      - run: cargo fetch --locked
       - run: cargo fmt -- --check
-      - run: cargo clippy --all-targets --offline -- -D warnings
+      - run: cargo clippy --all-targets --locked --offline -- -D warnings
       - run: cargo test --locked --offline
       - run: cargo build --locked --offline --release
       - name: Independent media/crop checks
         run: python tests/e2e.py --cli target/release/bugclipcheck${{ runner.os == 'Windows' && '.exe' || '' }}
+      - name: Native Windows Forms build and integration smoke
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          .\gui\build.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\gui\build.ps1 -Smoke -Output target\release\BugClipCheck-GUI-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/gui_smoke.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

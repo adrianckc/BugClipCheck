@@ -144,6 +144,15 @@ class Cases(unittest.TestCase):
         marker.write_text("cancel");stdout,stderr=child.communicate(timeout=10)
         self.assertEqual(child.returncode,130,(stdout,stderr));self.assertFalse(any(x.name.startswith(".working") for x in out.iterdir()))
         self.assertFalse((out/"case-002").exists())
+    def test_vfr_presentation_alignment(self):
+        src=self.home/"variable.mkv"
+        ok([FF,"-v","error","-i",self.raw,"-vf","setpts=PTS+floor(N/3)*125","-fps_mode","passthrough","-c:v","ffv1","-threads","2",src])
+        out=self.out();r=run(out,src,budget=60000,at=1,extra=["--anchor","2.0;4,4,12,12"])
+        self.assertEqual(r.returncode,0,r.stderr);j=json.loads((out/"case-001"/"report.json").read_text());self.assertEqual(j["source_decoded_frames"],FRAMES)
+        self.assertTrue(all(abs(a["source_pts_seconds"]-a["candidate_pts_seconds"])<=.005 for a in j["anchors"]))
+    def test_reject_network_spelling_without_open(self):
+        out=self.out();p=r"\\invalid.invalid\share\not-real.mp4" if os.name=="nt" else "//invalid.invalid/share/not-real.mp4"
+        self.assertEqual(run(out,p).returncode,1);self.assertEqual(list(out.iterdir()),[])
     def test_silent_audio_preserved(self):
         out=self.out();res=run(out,self.audio,budget=200_000);self.assertEqual(res.returncode,0,res.stderr)
         self.assertEqual([s["codec_name"] for s in probe(out/"case-001"/"clip.mp4")["streams"]],["h264","aac"])
