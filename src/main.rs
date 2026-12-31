@@ -332,8 +332,8 @@ fn parse_probe(s: &str) -> R<Meta> {
                     let h: u32 = field("height")?.parse().map_err(|_| "bad height")?;
                     if !(2..=4096).contains(&w)
                         || !(2..=2160).contains(&h)
-                        || w % 2 != 0
-                        || h % 2 != 0
+                        || !w.is_multiple_of(2)
+                        || !h.is_multiple_of(2)
                     {
                         fail!("requires even video dimensions up to 4096x2160")
                     }
