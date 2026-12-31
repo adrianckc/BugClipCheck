@@ -12,6 +12,8 @@ jobs:
     timeout-minutes: 20
     env:
       CARGO_BUILD_JOBS: "2"
+      CARGO_HOME: ${{ runner.temp }}/bugclipcheck-cargo
+      RUSTFLAGS: --remap-path-prefix=${{ github.workspace }}=/source --remap-path-prefix=${{ runner.temp }}=/runner-temp
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:

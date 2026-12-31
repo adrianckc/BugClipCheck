@@ -206,3 +206,8 @@ impl Job {
         Ok(Self)
     }
 }
+
+#[cfg(not(windows))]
+impl Drop for Job {
+    fn drop(&mut self) {}
+}

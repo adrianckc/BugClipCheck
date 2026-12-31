@@ -957,13 +957,6 @@ fn main_run() -> R<i32> {
         return subcmd(&vs);
     }
     let mut o = opts(vs)?;
-    if !o
-        .out
-        .parent()
-        .is_none_or(|p| p.as_os_str().is_empty() || p.is_dir())
-    {
-        fail!("output parent must exist")
-    }
     o.out = safety::vacant(&o.out)?;
     fs::create_dir(&o.out).map_err(|e| format!("output directory must be new: {e}"))?;
     let mut bad = 0;

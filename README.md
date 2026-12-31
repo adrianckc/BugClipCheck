@@ -62,6 +62,6 @@ cargo build --release --locked
 python tests/e2e.py --cli target/release/bugclipcheck
 ```
 
-For Windows use `bugclipcheck.exe`. Then `powershell -File gui/build.ps1` produces `target/release/BugClipCheck-GUI.exe`. See `tools/benchmark.py` for reproducible synthetic measurement. The GUI smoke harness is compiled separately and not distributed.
+Before distributing any build, set RUSTFLAGS with --remap-path-prefix for the workspace and CARGO_HOME to avoid embedding local build paths. For Windows use `bugclipcheck.exe`. Then `powershell -File gui/build.ps1` produces `target/release/BugClipCheck-GUI.exe`. See `tools/benchmark.py` for reproducible synthetic measurement. The GUI smoke harness is compiled separately and not distributed.
 
 MIT OR Apache-2.0, at your option. FFmpeg, codecs, and .NET Framework are independent external software, not covered by this repository's license. No paid APIs or bundled FFmpeg.
