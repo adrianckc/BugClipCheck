@@ -10,7 +10,7 @@ BugClipCheck is a local, Windows-first preflight tool for screen recording evide
 
 [Dark mode / 繁體中文 screenshot](docs/gui-preflight-dark-zh.png)
 
-**Candidate only, not a Stable release.** This local package adds an off-by-default Fast preview (experimental) checkbox. The unchanged full decoder and source/helper SHA-256 checks remain; later preview requests can reuse only the verified timeline. Read [candidate GUI verification and limitations](docs/GUI-SESSION-EXPERIMENT.md). The previous Stable release remains unchanged.
+**Candidate only, not a Stable release.** This independent candidate package adds an off-by-default Fast preview (experimental) checkbox. The unchanged full decoder and source/helper SHA-256 checks remain; later preview requests can reuse only the verified timeline. Read [candidate GUI verification and limitations](docs/GUI-SESSION-EXPERIMENT.md). The previous Stable release remains unchanged.
 
 ## Windows quick start
 
