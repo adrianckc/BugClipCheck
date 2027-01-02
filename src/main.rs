@@ -4,7 +4,7 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     fs,
-    io::{self, BufRead, Read, Write},
+    io::{self, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -792,6 +792,8 @@ fn frame_session(
     ff: PathBuf,
     probe_path: PathBuf,
 ) -> R<i32> {
+    use std::io::{BufRead, Write};
+
     let val = |k: &str| {
         m.get(k)
             .map(|x| x.as_os_str())
