@@ -4,7 +4,7 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     fs,
-    io::{self, Read},
+    io::{self, BufRead, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -18,7 +18,7 @@ fn cancelled() -> bool {
     CANCEL.get().is_some_and(|p| p.is_file())
 }
 type R<T> = Result<T, String>;
-const HELP: &str = "BugClipCheck\nPrepare: bugclipcheck --ffmpeg ABS --ffprobe ABS --max-bytes N --at SEC --region X,Y,W,H --out NEW_FOLDER [--anchor SEC;X,Y,W,H] [--audio keep|mute] [--metadata preserve|strip] [--encode-mode fast|two-pass] [--cancel-file LOCAL] -- INPUT...\nDoctor: bugclipcheck doctor --ffmpeg ABS --ffprobe ABS\nFrame: bugclipcheck frame --ffmpeg ABS --ffprobe ABS --input FILE --at SEC --image NEW.PNG\nApprove: bugclipcheck approve --case CASE_FOLDER --share-out NEW_FOLDER --confirm-reviewed yes\nTechnical pass is not a readable/privacy approval.";
+const HELP: &str = "BugClipCheck\nPrepare: bugclipcheck --ffmpeg ABS --ffprobe ABS --max-bytes N --at SEC --region X,Y,W,H --out NEW_FOLDER [--anchor SEC;X,Y,W,H] [--audio keep|mute] [--metadata preserve|strip] [--encode-mode fast|two-pass] [--cancel-file LOCAL] -- INPUT...\nDoctor: bugclipcheck doctor --ffmpeg ABS --ffprobe ABS\nFrame: bugclipcheck frame --ffmpeg ABS --ffprobe ABS --input FILE --at SEC --image NEW.PNG\nExperimental Windows session: frame-session (see docs/SESSION-EXPERIMENT.md)\nApprove: bugclipcheck approve --case CASE_FOLDER --share-out NEW_FOLDER --confirm-reviewed yes\nTechnical pass is not a readable/privacy approval.";
 fn ioerr(e: io::Error) -> String {
     e.to_string()
 }
@@ -783,6 +783,149 @@ fn flags(v: &[OsString]) -> R<std::collections::HashMap<String, OsString>> {
     }
     Ok(m)
 }
+
+// Experimental Windows-only protocol: bounded JSON [timestamp, new-image-path] on
+// stdin, one line per preview. No persistent timeline, source contents or images.
+#[cfg(windows)]
+fn frame_session(
+    m: &std::collections::HashMap<String, OsString>,
+    ff: PathBuf,
+    probe_path: PathBuf,
+) -> R<i32> {
+    let val = |k: &str| {
+        m.get(k)
+            .map(|x| x.as_os_str())
+            .ok_or_else(|| format!("missing {k}"))
+    };
+    let allowed = [
+        "--ffmpeg",
+        "--ffprobe",
+        "--ffmpeg-sha256",
+        "--ffprobe-sha256",
+        "--input",
+        "--cancel-file",
+    ];
+    if m.len() != allowed.len() || m.keys().any(|x| !allowed.contains(&x.as_str())) {
+        fail!("unexpected or missing session option")
+    }
+    let _ = CANCEL.set(safety::vacant(Path::new(val("--cancel-file")?))?);
+    let input = safety::local_existing(Path::new(val("--input")?), false)?;
+    let mut o = Opt {
+        ff,
+        probe: probe_path,
+        out: PathBuf::new(),
+        budget: 0,
+        reg: Rect {
+            x: 0,
+            y: 0,
+            w: 2,
+            h: 2,
+        },
+        at: 0.0,
+        inputs: vec![],
+        anchors: vec![],
+        mute: false,
+        strip: false,
+        two_pass: false,
+    };
+    let mut cached: Option<(safety::SourceStamp, String, Meta, Vec<f64>)> = None;
+    let mut stdin = io::stdin().lock();
+    loop {
+        let mut raw = Vec::new();
+        let n = stdin
+            .by_ref()
+            .take(32769)
+            .read_until(b'\n', &mut raw)
+            .map_err(ioerr)?;
+        if n == 0 {
+            return Ok(0);
+        }
+        if n > 32768 || raw.last() != Some(&b'\n') {
+            fail!("bounded newline-terminated session request required")
+        }
+        let req: Value =
+            serde_json::from_slice(&raw).map_err(|_| "invalid preview session JSON")?;
+        let pair = req
+            .as_array()
+            .filter(|a| a.len() == 2)
+            .ok_or("expected [timestamp, image path]")?;
+        let at = pair[0].as_f64().ok_or("bad timestamp")?;
+        let out = safety::vacant(Path::new(pair[1].as_str().ok_or("expected image path")?))?;
+        if !out
+            .extension()
+            .is_some_and(|x| x.eq_ignore_ascii_case("png"))
+        {
+            fail!("image must be PNG")
+        }
+        if !at.is_finite() || at < 0.0 {
+            fail!("timestamp outside clip")
+        }
+        // Preserve all fingerprints. Hash the already locked source concurrently
+        // with helper fingerprint checks (one bounded worker, no media execution
+        // until both checks finish). Hold the source guard only during requests.
+        let mut source = safety::SourceGuard::open(&input)?;
+        let digest = thread::scope(|s| -> R<String> {
+            let source_hash = s.spawn(|| source.digest());
+            let helpers = (|| -> R<()> {
+                for (p, key) in [(&o.ff, "--ffmpeg-sha256"), (&o.probe, "--ffprobe-sha256")] {
+                    safety::local_existing(p, false)?;
+                    if safety::sha(p)? != text(val(key)?)? {
+                        fail!("helper fingerprint changed")
+                    }
+                }
+                Ok(())
+            })();
+            let h = source_hash
+                .join()
+                .map_err(|_| "source hash worker failed")?;
+            helpers?;
+            h
+        })?;
+        source.verify(&input)?;
+        if let Some((stamp, want, _, _)) = &cached {
+            if stamp != source.stamp() || *want != digest {
+                fail!("source changed since initial timeline; begin a fresh session")
+            }
+        } else {
+            let meta = probe(&o, &input)?;
+            if at >= meta.secs {
+                fail!("timestamp outside clip")
+            }
+            let ts = timeline(&o, &input)?;
+            source.verify(&input)?;
+            cached = Some((source.stamp().clone(), digest, meta, ts));
+        }
+        let (_, _, meta, ts) = cached.as_ref().ok_or("no timeline")?;
+        if at >= meta.secs {
+            fail!("timestamp outside clip")
+        }
+        let n = frame_index(ts, at)?;
+        o.out = out.clone();
+        o.at = at;
+        let result = frame_png(
+            &o,
+            &input,
+            &out,
+            Rect {
+                x: 0,
+                y: 0,
+                w: meta.w,
+                h: meta.h,
+            },
+            n,
+        )
+        .and_then(|_| source.verify(&input));
+        if let Err(e) = result {
+            let _ = fs::remove_file(&out);
+            return Err(e);
+        }
+        println!(
+            "{}",
+            json!({"width":meta.w,"height":meta.h,"duration":meta.secs,"timestamp":ts[n],"frame":n})
+        );
+        io::stdout().flush().map_err(ioerr)?;
+    }
+}
 fn subcmd(v: &[OsString]) -> R<i32> {
     let m = flags(&v[1..])?;
     let val = |k: &str| {
@@ -861,6 +1004,16 @@ fn subcmd(v: &[OsString]) -> R<i32> {
         let j = json!({"supported":good,"ffmpeg":ver.lines().next(),"ffprobe":pver.lines().next(),"ffmpeg_sha256":safety::sha(&ff)?,"ffprobe_sha256":safety::sha(&probe_path)?,"trust":"selected binary fingerprint; not a signature or security certification"});
         println!("{j}");
         return Ok(if good { 0 } else { 1 });
+    }
+    if name == "frame-session" {
+        #[cfg(windows)]
+        {
+            return frame_session(&m, ff, probe_path);
+        }
+        #[cfg(not(windows))]
+        {
+            fail!("experimental preview session currently requires verified Windows file identity")
+        }
     }
     if name == "frame" {
         if m.keys().any(|k| {
@@ -961,7 +1114,7 @@ fn main_run() -> R<i32> {
     }
     if matches!(
         vs.first().and_then(|x| x.to_str()),
-        Some("doctor" | "approve" | "frame")
+        Some("doctor" | "approve" | "frame" | "frame-session")
     ) {
         return subcmd(&vs);
     }

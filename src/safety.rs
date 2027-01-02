@@ -211,3 +211,130 @@ impl Job {
 impl Drop for Job {
     fn drop(&mut self) {}
 }
+
+// The experimental preview session keeps no source handle between requests. During a
+// request, deny write/delete sharing and verify the same local named identity again
+// before publishing a frame. This is not a sandbox and is Windows-only.
+#[cfg(windows)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceStamp {
+    volume: u32,
+    index: u64,
+    length: u64,
+    created: i64,
+    modified: i64,
+    changed: i64,
+}
+#[cfg(windows)]
+#[repr(C)]
+struct WinFileInfo {
+    attributes: u32,
+    created: [u32; 2],
+    accessed: [u32; 2],
+    modified: [u32; 2],
+    volume: u32,
+    size_high: u32,
+    size_low: u32,
+    links: u32,
+    index_high: u32,
+    index_low: u32,
+}
+#[cfg(windows)]
+#[repr(C)]
+struct WinBasicInfo {
+    created: i64,
+    accessed: i64,
+    modified: i64,
+    changed: i64,
+    attributes: u32,
+}
+#[cfg(windows)]
+fn source_stamp(f: &fs::File) -> R<SourceStamp> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFileInformationByHandle(h: win::Handle, info: *mut WinFileInfo) -> i32;
+        fn GetFileInformationByHandleEx(
+            h: win::Handle,
+            kind: i32,
+            info: *mut std::ffi::c_void,
+            len: u32,
+        ) -> i32;
+    }
+    let handle = f.as_raw_handle() as win::Handle;
+    let mut info: WinFileInfo = unsafe { std::mem::zeroed() };
+    let mut basic: WinBasicInfo = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0
+        || unsafe {
+            GetFileInformationByHandleEx(
+                handle,
+                0,
+                (&mut basic as *mut WinBasicInfo).cast(),
+                std::mem::size_of::<WinBasicInfo>() as u32,
+            )
+        } == 0
+        || basic.changed <= 0
+        || info.attributes & 0x400 != 0
+    {
+        return Err("no reliable stable source file identity; use a local NTFS copy".into());
+    }
+    Ok(SourceStamp {
+        volume: info.volume,
+        index: ((info.index_high as u64) << 32) | info.index_low as u64,
+        length: ((info.size_high as u64) << 32) | info.size_low as u64,
+        created: basic.created,
+        modified: basic.modified,
+        changed: basic.changed,
+    })
+}
+#[cfg(windows)]
+pub struct SourceGuard {
+    file: fs::File,
+    stamp: SourceStamp,
+}
+#[cfg(windows)]
+impl SourceGuard {
+    pub fn open(path: &Path) -> R<Self> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let p = local_existing(path, false)?;
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(p)
+            .map_err(ioerr)?;
+        if !file.metadata().map_err(ioerr)?.is_file() {
+            return Err("expected regular source".into());
+        }
+        let stamp = source_stamp(&file)?;
+        if stamp.length == 0 || stamp.length > 4_000_000_000 {
+            return Err("input length out of range".into());
+        }
+        Ok(Self { file, stamp })
+    }
+    pub fn stamp(&self) -> &SourceStamp {
+        &self.stamp
+    }
+    pub fn digest(&mut self) -> R<String> {
+        use std::io::{Seek, SeekFrom};
+        self.file.seek(SeekFrom::Start(0)).map_err(ioerr)?;
+        let mut h = Sha256::new();
+        let mut b = [0u8; 131072];
+        loop {
+            if crate::cancelled() {
+                return Err("cancelled".into());
+            }
+            let n = self.file.read(&mut b).map_err(ioerr)?;
+            if n == 0 {
+                break;
+            }
+            h.update(&b[..n]);
+        }
+        Ok(h.finalize().iter().map(|x| format!("{x:02x}")).collect())
+    }
+    pub fn verify(&self, path: &Path) -> R<()> {
+        let named = Self::open(path)?;
+        if self.stamp != source_stamp(&self.file)? || self.stamp != named.stamp {
+            return Err("source changed during preview; begin a fresh session".into());
+        }
+        Ok(())
+    }
+}
