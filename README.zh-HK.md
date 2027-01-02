@@ -2,6 +2,8 @@
 
 **1.0.0 Stable，Windows x64 便攜 GUI + Rust CLI。** 改善嘅唔單止係壓片：提交 ticket 之前，將錯誤碼、畫面狀態嘅清晰度同附件容量一齊驗收。全部本機處理，無自動上傳、帳戶或 AI API。
 
+**獨立候選，不是正式版。** Fast preview（實驗）預設關閉，僅重用已驗證時間軸；每次完整來源／工具 SHA-256 及精確解碼不變。候選驗收及限制見 [GUI 實驗說明](docs/GUI-SESSION-EXPERIMENT.md)，原 Stable 不變。
+
 ## 使用
 
 1. 解壓 ZIP，打開 `BugClipCheck-GUI.exe`，選擇繁體中文。自行準備可信、已更新的 FFmpeg 同 FFprobe EXE（工具唔附編碼器），核對執行檔版本、功能同 SHA-256。

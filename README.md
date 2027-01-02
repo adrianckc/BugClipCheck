@@ -1,4 +1,4 @@
-# BugClipCheck · 1.0.0 Stable
+# BugClipCheck · 1.0.0 codebase (independent experimental GUI candidate)
 
 **Can your colleague still read the error code when the video fits the ticket?**
 
@@ -9,6 +9,8 @@ BugClipCheck is a local, Windows-first preflight tool for screen recording evide
 ![Native GUI with synthetic error-code detail; helper paths replaced with placeholders for the screenshot](docs/gui-preflight.png)
 
 [Dark mode / 繁體中文 screenshot](docs/gui-preflight-dark-zh.png)
+
+**Candidate only, not a Stable release.** This local package adds an off-by-default Fast preview (experimental) checkbox. The unchanged full decoder and source/helper SHA-256 checks remain; later preview requests can reuse only the verified timeline. Read [candidate GUI verification and limitations](docs/GUI-SESSION-EXPERIMENT.md). The previous Stable release remains unchanged.
 
 ## Windows quick start
 

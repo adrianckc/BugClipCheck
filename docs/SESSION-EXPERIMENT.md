@@ -1,4 +1,6 @@
-# Experimental Windows preview session (local candidate only)
+# Historical experimental Windows preview CLI session (local candidate only)
+
+Preserved CLI-only experiment; the later local opt-in [GUI integration](GUI-SESSION-EXPERIMENT.md) is not described by the historical conclusion.
 
 No default UI, normal `frame`, preparation, verification, or approval/export behavior is changed. The experimental path is deliberately separate from the stable GUI.
 

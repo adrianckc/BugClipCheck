@@ -6,10 +6,12 @@ def sha(data):return hashlib.sha256(data).hexdigest()
 def main():
     p=argparse.ArgumentParser();p.add_argument("--cli",required=True);p.add_argument("--gui",required=True);p.add_argument("--ffmpeg",required=True);p.add_argument("--out",type=Path,required=True);a=p.parse_args()
     version=tomllib.loads((ROOT/"Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+    reported=subprocess.check_output([str(Path(a.cli).resolve()),"--version"],text=True,timeout=10).strip()
+    if reported!=f"BugClipCheck {version}":raise SystemExit("CLI version mismatch")
     out=a.out.absolute();out.mkdir(parents=True,exist_ok=False)
     demo=out/"example.mkv"
     subprocess.run([sys.executable,"-B",str(ROOT/"tools/make_demo.py"),"--ffmpeg",a.ffmpeg,"--out",str(demo)],check=True)
-    items=("README.md","README.zh-HK.md","LICENSE-APACHE","LICENSE-MIT","docs/RESEARCH.md","docs/VALIDATION.md","docs/DEPENDENCIES.json","docs/gui-preflight.png","docs/gui-preflight-dark-zh.png","docs/demo-review.png","docs/STABLE_CORPUS.json")
+    items=("README.md","README.zh-HK.md","LICENSE-APACHE","LICENSE-MIT","docs/RESEARCH.md","docs/VALIDATION.md","docs/SESSION-EXPERIMENT.md","docs/GUI-SESSION-EXPERIMENT.md","docs/DEPENDENCIES.json","docs/gui-preflight.png","docs/gui-preflight-dark-zh.png","docs/demo-review.png","docs/STABLE_CORPUS.json")
     files={n:(ROOT/n).read_bytes() for n in items}
     files["example.mkv"]=demo.read_bytes();files["bugclipcheck.exe"]=Path(a.cli).read_bytes();files["BugClipCheck-GUI.exe"]=Path(a.gui).read_bytes()
     files["SHA256SUMS.txt"]="".join(f"{sha(files[n])}  {n}\n" for n in sorted(files)).encode()
